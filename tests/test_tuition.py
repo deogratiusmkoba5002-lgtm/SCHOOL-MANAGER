@@ -1,5 +1,6 @@
 """DrDemic Tuition: course subjects, applications, instalments, catalog isolation."""
 import pytest
+import json
 
 from tests.factories import query
 
@@ -135,3 +136,24 @@ def test_program_topics_cannot_be_joined_through_the_catalog(client):
     assert client.post(f"/api/tuition/catalog/course/{topic}/join", json={}, headers=s).status_code == 404
     assert client.get(f"/api/tuition/catalog/course/{topic}", headers=s).status_code == 404
     assert query("SELECT COUNT(*) FROM tuition_enrollments")[0][0] == 0
+
+def test_solving_session_feedback_and_hidden_answers(client):
+    t, s = signup(client, "teach1", "teacher"), signup(client, "stud1")
+    cid = client.post("/api/tuition/courses", json={"name": "Maths", "charge_mode": "course"}, headers=t).get_json()["id"]
+    tok = client.get("/api/tuition/courses", headers=t).get_json()["courses"][0]["join_token"]
+    assert client.post(f"/api/tuition/join/{tok}", json={}, headers=s).status_code == 200
+    sid = client.post(f"/api/tuition/courses/{cid}/sessions", headers=t,
+                      json={"title": "Drill", "scheduled_at": "2020-01-01T00:00:00Z", "kind": "solving"}).get_json()["id"]
+    rules = json.dumps([{"answer": "66", "correct": True, "feedback": "Great"},
+                        {"answer": "84", "correct": False, "feedback": "Use BODMAS"}])
+    r = client.post(f"/api/tuition/sessions/{sid}/questions", headers=t,
+                    data={"body": "3(4x5+2)", "rules": rules, "other_feedback": "Try again"})
+    assert r.status_code == 200
+    qs = client.get(f"/api/tuition/sessions/{sid}/questions", headers=s).get_json()["questions"]
+    assert "rules" not in qs[0] and "other_feedback" not in qs[0]          # no answer key for students
+    qid = qs[0]["id"]
+    attempt = lambda a: client.post(f"/api/tuition/questions/{qid}/attempt", json={"answer": a}, headers=s).get_json()
+    assert attempt("84")["feedback"] == "Use BODMAS" and not attempt("84")["correct"]
+    assert attempt("7")["feedback"] == "Try again"
+    assert attempt(" 66.0 ")["correct"] is True
+    assert client.get(f"/api/tuition/sessions/{sid}/questions", headers=t).get_json()["questions"][0]["solved"] == 1

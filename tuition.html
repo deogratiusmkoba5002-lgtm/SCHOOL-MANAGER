@@ -330,14 +330,14 @@ async function tabSessions(){
   const T=me.role==="teacher";const r=await api(`/courses/${CUR.id}/sessions`);
   const cta=(!T&&!r.paid&&CUR.price>0)?`<div class="alert">This course is accessed as a whole. Pay <b>${tzs(CUR.price)}</b> to unlock every session for ${CUR.access_days} days.
     <div class="row" style="margin-top:8px"><input id="pp-${CUR.id}" type="tel" placeholder="Mobile-money number"><button class="pri" onclick="payCourse(${CUR.id})">Pay now</button></div><div id="ps-${CUR.id}" class="muted"></div></div>`:"";
-  const form=T?`<div class="panel"><b>Schedule a session</b><div class="row" style="margin-top:8px"><input id="ns-title" placeholder="Lesson title">
+  const form=T?`<div class="panel"><b>Schedule a session</b><div class="row" style="margin-top:8px"><input id="ns-title" placeholder="Lesson title"><input id="ns-when" type="datetime-local" style="max-width:220px">
     <select id="ns-kind" style="flex:0 0 auto"><option value="video">Video lesson</option><option value="solving">Solving session</option></select>${CUR.charge_mode==="session"?`<input id="ns-price" type="number" min="500" placeholder="Price (TZS)">`:""}
     <button class="pri" onclick="newSession()">Add</button></div></div>`:"";
   const rows=(r.sessions||[]).map(s=>{
     const sess=CUR.charge_mode==="session";
     return `<div class="panel"><div class="row"><b>${esc(s.title)}</b> ${stBadge(s)} ${s.kind==="solving"?'<span class="badge">✏️ Solving</span>':""} ${sess?`<span class="badge warn">${tzs(s.session_price)}</span>`:""}
       <span class="muted">${fdt(s.scheduled_at)}</span><span class="sp"></span>${s.unread?`<span class="badge warn">${s.unread} new</span>`:""}</div>
-      <div class="muted" style="margin-bottom:8px">${s.kind==="solving"?"Questions &amp; answers":(s.has_video?`Video ${fmtT(s.video_seconds)} · ${(s.video_size/1048576).toFixed(0)} MB`:"No video yet")}${s.teacher_available?" · 🟢 Teacher here":""}</div>`Video ${fmtT(s.video_seconds)} · ${(s.video_size/1048576).toFixed(0)} MB`:"No video yet"}${s.teacher_available?" · 🟢 Teacher here":""}</div>
+      <div class="muted" style="margin-bottom:8px">${s.kind==="solving"?"Questions &amp; answers":(s.has_video?`Video ${fmtT(s.video_seconds)} · ${(s.video_size/1048576).toFixed(0)} MB`:"No video yet")}${s.teacher_available?" · 🟢 Teacher here":""}</div>
       <div class="row">${T?`${s.status!=="ended"&&s.kind!=="solving"?`<label class="muted"><input type="file" accept="video/*" style="display:none" onchange="upVideo(${s.id},this)"><button onclick="this.previousElementSibling.click()">${s.has_video?"Replace video":"Upload video"}</button></label>`:""}
         <button onclick="copyS('${s.share_token}')">Copy link</button>
         <button onclick="openRoom(${s.id})" class="pri">${s.status==="ended"?"View":"Open room"}</button>`
