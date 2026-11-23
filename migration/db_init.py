@@ -1096,6 +1096,35 @@ def init_db():
         "ALTER TABLE tuition_applications ADD COLUMN IF NOT EXISTS access_until TIMESTAMP",
         # already-registered students get a trial week instead of being locked out on deploy
         "UPDATE tuition_applications SET access_until=(NOW() AT TIME ZONE 'utc')+INTERVAL '7 days' WHERE status='registered' AND access_until IS NULL",
+            "ALTER TABLE tuition_sessions ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'video'",
+        """CREATE TABLE IF NOT EXISTS tuition_questions (
+            id SERIAL PRIMARY KEY,
+            session_id INTEGER NOT NULL REFERENCES tuition_sessions(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL DEFAULT 1,
+            body TEXT NOT NULL DEFAULT '',
+            image_file TEXT,
+            other_feedback TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT NOW()
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_tuition_questions_session ON tuition_questions(session_id, position)",
+        """CREATE TABLE IF NOT EXISTS tuition_answer_rules (
+            id SERIAL PRIMARY KEY,
+            question_id INTEGER NOT NULL REFERENCES tuition_questions(id) ON DELETE CASCADE,
+            answer TEXT NOT NULL,
+            is_correct INTEGER NOT NULL DEFAULT 0,
+            feedback TEXT NOT NULL DEFAULT ''
+        )""",
+        """CREATE TABLE IF NOT EXISTS tuition_attempts (
+            id SERIAL PRIMARY KEY,
+            question_id INTEGER NOT NULL REFERENCES tuition_questions(id) ON DELETE CASCADE,
+            student_id INTEGER NOT NULL REFERENCES tuition_users(id) ON DELETE CASCADE,
+            answer TEXT NOT NULL,
+            is_correct INTEGER NOT NULL DEFAULT 0,
+            feedback TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT NOW()
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_tuition_attempts_q ON tuition_attempts(question_id, student_id)",
+        "ALTER TABLE tuition_messages ADD COLUMN IF NOT EXISTS question_id INTEGER REFERENCES tuition_questions(id) ON DELETE SET NULL",
     ):
         cur.execute(_m)
     # Mini: every sheet already published when the subscription lock ships stays free forever. Runs once.

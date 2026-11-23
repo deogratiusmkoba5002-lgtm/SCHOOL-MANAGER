@@ -331,14 +331,14 @@ async function tabSessions(){
   const cta=(!T&&!r.paid&&CUR.price>0)?`<div class="alert">This course is accessed as a whole. Pay <b>${tzs(CUR.price)}</b> to unlock every session for ${CUR.access_days} days.
     <div class="row" style="margin-top:8px"><input id="pp-${CUR.id}" type="tel" placeholder="Mobile-money number"><button class="pri" onclick="payCourse(${CUR.id})">Pay now</button></div><div id="ps-${CUR.id}" class="muted"></div></div>`:"";
   const form=T?`<div class="panel"><b>Schedule a session</b><div class="row" style="margin-top:8px"><input id="ns-title" placeholder="Lesson title">
-    <input id="ns-when" type="datetime-local">${CUR.charge_mode==="session"?`<input id="ns-price" type="number" min="500" placeholder="Price (TZS)">`:""}
+    <select id="ns-kind" style="flex:0 0 auto"><option value="video">Video lesson</option><option value="solving">Solving session</option></select>${CUR.charge_mode==="session"?`<input id="ns-price" type="number" min="500" placeholder="Price (TZS)">`:""}
     <button class="pri" onclick="newSession()">Add</button></div></div>`:"";
   const rows=(r.sessions||[]).map(s=>{
     const sess=CUR.charge_mode==="session";
-    return `<div class="panel"><div class="row"><b>${esc(s.title)}</b> ${stBadge(s)} ${sess?`<span class="badge warn">${tzs(s.session_price)}</span>`:""}
+    return `<div class="panel"><div class="row"><b>${esc(s.title)}</b> ${stBadge(s)} ${s.kind==="solving"?'<span class="badge">✏️ Solving</span>':""} ${sess?`<span class="badge warn">${tzs(s.session_price)}</span>`:""}
       <span class="muted">${fdt(s.scheduled_at)}</span><span class="sp"></span>${s.unread?`<span class="badge warn">${s.unread} new</span>`:""}</div>
-      <div class="muted" style="margin-bottom:8px">${s.has_video?`Video ${fmtT(s.video_seconds)} · ${(s.video_size/1048576).toFixed(0)} MB`:"No video yet"}${s.teacher_available?" · 🟢 Teacher here":""}</div>
-      <div class="row">${T?`${s.status!=="ended"?`<label class="muted"><input type="file" accept="video/*" style="display:none" onchange="upVideo(${s.id},this)"><button onclick="this.previousElementSibling.click()">${s.has_video?"Replace video":"Upload video"}</button></label>`:""}
+      <div class="muted" style="margin-bottom:8px">${s.kind==="solving"?"Questions &amp; answers":(s.has_video?`Video ${fmtT(s.video_seconds)} · ${(s.video_size/1048576).toFixed(0)} MB`:"No video yet")}${s.teacher_available?" · 🟢 Teacher here":""}</div>`Video ${fmtT(s.video_seconds)} · ${(s.video_size/1048576).toFixed(0)} MB`:"No video yet"}${s.teacher_available?" · 🟢 Teacher here":""}</div>
+      <div class="row">${T?`${s.status!=="ended"&&s.kind!=="solving"?`<label class="muted"><input type="file" accept="video/*" style="display:none" onchange="upVideo(${s.id},this)"><button onclick="this.previousElementSibling.click()">${s.has_video?"Replace video":"Upload video"}</button></label>`:""}
         <button onclick="copyS('${s.share_token}')">Copy link</button>
         <button onclick="openRoom(${s.id})" class="pri">${s.status==="ended"?"View":"Open room"}</button>`
       :(s.paid?`<button class="pri" onclick="openRoom(${s.id})">Enter session</button>`
@@ -348,7 +348,7 @@ async function tabSessions(){
   $("tab").innerHTML=cta+form+(rows||"<p class='muted'>No sessions yet.</p>");
 }
 async function newSession(){const w=$("ns-when").value;if(!w)return toast("Pick the start time");
-  const r=await api(`/courses/${CUR.id}/sessions`,"POST",{title:$("ns-title").value,scheduled_at:new Date(w).toISOString(),price:$("ns-price")?$("ns-price").value:0});
+  const r=await api(`/courses/${CUR.id}/sessions`,"POST",{title:$("ns-title").value,scheduled_at:new Date(w).toISOString(),price:$("ns-price")?$("ns-price").value:0,kind:$("ns-kind")?$("ns-kind").value:"video"});
   if(!r.ok)return toast(r.error);tabSessions();}
 function copyS(t){const u=location.origin+"/tuition/s/"+t;(navigator.clipboard?navigator.clipboard.writeText(u).then(()=>toast("Session link copied")):Promise.reject()).catch(()=>prompt("Copy this link:",u));}
 async function paySession(sid){
@@ -439,11 +439,12 @@ async function tabProgress(){const r=await api(`/courses/${CUR.id}/progress`);
 
 // ── session room ──
 const msgHTML=m=>`<div class="msg ${m.sender_role===me.role?"me":""}"><b>${m.sender_role===me.role?"You":(me.role==="student"?"Teacher":"Student")}</b>
-  ${m.video_ts!=null?`<a href="#" onclick="seekTo(${m.video_ts});return false" title="Jump to this moment"> ▶ @ ${fmtT(m.video_ts)}</a>`:""}<div>${esc(m.body)}</div>
+  ${m.qn?`<span class="badge">Q${m.qn}</span> `:""}${m.video_ts!=null?  `<a href="#" onclick="seekTo(${m.video_ts});return false" title="Jump to this moment"> ▶ @ ${fmtT(m.video_ts)}</a>`:""}<div>${esc(m.body)}</div>
   ${m.has_image?`<a href="${U(`/messages/${m.id}/image`)}" target="_blank"><img src="${U(`/messages/${m.id}/image`)}" style="max-width:220px;border-radius:6px;margin-top:4px"></a>`:""}</div>`;
 
 async function openRoom(sid){
   const r=await api("/sessions/"+sid);if(!r.ok)return toast(r.error);
+    if(r.session.kind==="solving")return openSolve(sid,r);  
   show("room");const s=r.session;ROOM={sid,last:0,student:null,status:s.status,s,paid:r.paid};
   const T=me.role==="teacher";
   const head=`<div class="row"><button onclick="openCourse(CUR.id)">← Back</button><h2>${esc(s.title)}</h2><span id="st"></span><span class="sp"></span><span id="av" class="muted"></span></div>`;
@@ -483,12 +484,13 @@ async function pollTeacher(){if(!ROOM)return;const r=await api(`/sessions/${ROOM
   $("inbox").innerHTML=r.students.map(x=>`<div class="stu" onclick="openThread(${x.id},'${esc(x.name).replace(/'/g,"\\'")}')"><b>${esc(x.name)}</b>
     ${x.unread?`<span class="badge warn">${x.unread} new${x.video_ts!=null?" · @ "+fmtT(x.video_ts):""}</span>`:""}<div class="muted">${esc(x.last.slice(0,80))}</div></div>`).join("")||"<p class='muted'>No students.</p>";
   if(ROOM.student)pollThread();}
-function openThread(id,name){ROOM.student=id;ROOM.last=0;$("thr").innerHTML="";$("tn").textContent=name;$("tp").style.display="block";pollThread();}
-async function pollThread(){const r=await api(`/sessions/${ROOM.sid}/messages?student_id=${ROOM.student}&after=${ROOM.last}`);if(!r.ok)return;
+function openThread(id,name){ROOM.student=id;ROOM.last=0;$("thr").innerHTML="";$("tn").textContent=name;$("tp").style.display="block";pollThread();if(window.loadAttempts)loadAttempts();}
+  async function pollThread(){const r=await api(`/sessions/${ROOM.sid}/messages?student_id=${ROOM.student}&after=${ROOM.last}`);if(!r.ok)return;
   r.messages.forEach(m=>{ROOM.last=m.id;$("thr").insertAdjacentHTML("beforeend",msgHTML(m));});}
 async function sendMsg(){const fd=new FormData();fd.append("body",$("q").value);const f=$("qi").files[0];if(f)fd.append("image",f);
   if(me.role==="teacher"){if(!ROOM.student)return;fd.append("student_id",ROOM.student);}
-  else{const v=$("vid");fd.append("video_ts",Math.floor(v.currentTime||0));v.pause();}
+  else{const v=$("vid");if(v){fd.append("video_ts",Math.floor(v.currentTime||0));v.pause();}
+      if(ROOM.qid){fd.append("question_id",ROOM.qid);ROOM.qid=null;if($("qtag"))$("qtag").textContent="";}}
   const r=await api(`/sessions/${ROOM.sid}/messages`,"POST",fd,true);if(!r.ok)return toast(r.error);
   $("q").value="";$("qi").value="";me.role==="teacher"?pollThread():pollStudent();}
 async function pollStudent(){if(!ROOM)return;const r=await api(`/sessions/${ROOM.sid}/messages?after=${ROOM.last}`);if(!r.ok)return;
@@ -534,4 +536,5 @@ async function boot(){
 
 </script>
 <script src="/js/tuition-v2.js"></script>
+<script src="/js/tuition-solve.js"></script>
 </body></html>

@@ -1,6 +1,6 @@
 """DrDemic Tuition API: own accounts (teacher/student), courses, scheduled sessions with a recorded video,
 per-student Q&A, assignments and Snippe payments."""
-import os, re, secrets
+import json, os, re, secrets
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -501,9 +501,14 @@ def _sj(r):
             "video_size": r[5], "video_seconds": r[6], "status": r[7], "teacher_available": bool(r[8]),
             "session_price": r[9], "share_token": r[10]}
 
+def _started(s):
+    """Video sessions start when the teacher goes live. Solving sessions open at their start time."""
+    if s["status"] != "scheduled":
+        return True
+    return s["kind"] == "solving" and s["raw_scheduled"] <= _now()
 
 def _session(cur, sid, u):
-    q = (f"SELECT {_SC}, c.teacher_id, c.price_tzs, c.subject, c.charge_mode FROM tuition_sessions s "
+    q = (f"SELECT {_SC}, c.teacher_id, c.price_tzs, c.subject, c.charge_mode, s.kind FROM tuition_sessions s "
          "JOIN tuition_courses c ON c.id=s.course_id ")
     if u["role"] == "teacher":
         cur.execute(q + "WHERE s.id=%s AND c.teacher_id=%s", (sid, u["id"]))
@@ -513,7 +518,7 @@ def _session(cur, sid, u):
     if not r:
         return None
     d = _sj(r)
-    d.update(video_file=r[4], raw_scheduled=r[3], teacher_id=r[11], price=r[12], subject=r[13], charge_mode=r[14])
+    d.update(video_file=r[4], raw_scheduled=r[3], teacher_id=r[11], price=r[12], subject=r[13], charge_mode=r[14], kind=r[15])
     return d
 
 
@@ -534,6 +539,10 @@ def sessions_list(cid):
                                        AND m.sender_role=%s AND m.is_read=0 {extra})
                         FROM tuition_sessions s WHERE s.course_id=%s ORDER BY s.scheduled_at DESC""", params + [cid])
         out = [dict(_sj(r), unread=r[11]) for r in cur.fetchall()]
+        cur.execute("SELECT id,kind FROM tuition_sessions WHERE course_id=%s", (cid,))
+        kinds = dict(cur.fetchall())
+        for s in out:
+            s["kind"] = kinds.get(s["id"], "video")
         for s in out:
             if student and c["charge_mode"] == "session":
                 s["paid"] = T.has_session_access(cur, u["id"], {"id": s["id"], "course_id": cid, "charge_mode": "session",
@@ -551,6 +560,7 @@ def session_create(cid):
     title = " ".join((d.get("title") or "").split())[:120]
     when = _parse_dt(d.get("scheduled_at"))
     price = _int(d.get("price"), 0)
+    kind = "solving" if d.get("kind") == "solving" else "video"
     if not title or not when:
         return _err("Enter a title and the start time")
     with db() as (con, cur):
@@ -562,8 +572,8 @@ def session_create(cid):
                 return _err("Set a price of at least 500 TZS for this session")
         else:
             price = 0
-        cur.execute("INSERT INTO tuition_sessions(course_id,title,scheduled_at,price_tzs,share_token) "
-                    "VALUES(%s,%s,%s,%s,%s) RETURNING id", (cid, title, when, price, secrets.token_urlsafe(8)))
+        cur.execute("INSERT INTO tuition_sessions(course_id,title,scheduled_at,price_tzs,share_token,kind) "
+                    "VALUES(%s,%s,%s,%s,%s,%s) RETURNING id", (cid, title, when, price, secrets.token_urlsafe(8), kind))
         sid = cur.fetchone()[0]; con.commit()
     return jsonify({"ok": True, "id": sid})
 
@@ -579,7 +589,7 @@ def session_get(sid):
             return _err("Session not found", 404)
         paid = T.has_session_access(cur, u["id"], s) if u["role"] == "student" else True
     out = {k: s[k] for k in ("id", "course_id", "title", "scheduled_at", "has_video", "video_size", "video_seconds",
-                              "status", "teacher_available", "subject")}
+                              "status", "teacher_available", "subject", "kind")}
     return jsonify({"ok": True, "session": out, "paid": paid})
 
 
@@ -793,7 +803,7 @@ def msg_post(sid):
             student_id = u["id"]
             if not T.has_session_access(cur, u["id"], s):
                 return _err("Payment required", 402)
-            if s["status"] == "scheduled":
+            if not _started(s):
                 return _err("The session has not started yet", 409)
             ts = _int(request.form.get("video_ts"))
         else:
@@ -801,11 +811,16 @@ def msg_post(sid):
             cur.execute("SELECT 1 FROM tuition_enrollments WHERE course_id=%s AND student_id=%s", (s["course_id"], student_id))
             if not cur.fetchone():
                 return _err("Student not found", 404)
+        qid = _int(request.form.get("question_id"))
+        if qid:
+            cur.execute("SELECT 1 FROM tuition_questions WHERE id=%s AND session_id=%s", (qid, sid))
+            if not cur.fetchone():
+                qid = None
         fname, _, err = _save_upload(img, IMG_EXT, 5)
         if err:
             return _err(err)
-        cur.execute("INSERT INTO tuition_messages(session_id,student_id,sender_role,body,video_ts,image_file) "
-                    "VALUES(%s,%s,%s,%s,%s,%s) RETURNING id", (sid, student_id, u["role"], body, ts, fname))
+        cur.execute("INSERT INTO tuition_messages(session_id,student_id,sender_role,body,video_ts,image_file,question_id) "
+                    "VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id", (sid, student_id, u["role"], body, ts, fname, qid))
         mid = cur.fetchone()[0]; con.commit()
     return jsonify({"ok": True, "id": mid})
 
@@ -821,10 +836,12 @@ def msg_get(sid):
         if not s:
             return _err("Session not found", 404)
         student_id = u["id"] if u["role"] == "student" else _int(request.args.get("student_id"))
-        cur.execute("""SELECT id,sender_role,body,video_ts,image_file IS NOT NULL,created_at FROM tuition_messages
-                       WHERE session_id=%s AND student_id=%s AND id>%s ORDER BY id""", (sid, student_id, after))
+        cur.execute("""SELECT m.id,m.sender_role,m.body,m.video_ts,m.image_file IS NOT NULL,m.created_at,
+                              (SELECT q.position FROM tuition_questions q WHERE q.id=m.question_id)
+                       FROM tuition_messages m
+                       WHERE m.session_id=%s AND m.student_id=%s AND m.id>%s ORDER BY m.id""", (sid, student_id, after))
         msgs = [{"id": r[0], "sender_role": r[1], "body": r[2], "video_ts": r[3], "has_image": r[4],
-                 "at": _iso(r[5])} for r in cur.fetchall()]
+                 "at": _iso(r[5]), "qn": r[6]} for r in cur.fetchall()]
         other = "teacher" if u["role"] == "student" else "student"
         cur.execute("UPDATE tuition_messages SET is_read=1 WHERE session_id=%s AND student_id=%s "
                     "AND sender_role=%s AND is_read=0", (sid, student_id, other))
@@ -1557,3 +1574,186 @@ def mini_open():
             if not cur.fetchone(): return _err("Register in a course first", 403)
         sess = TP.mini_session(cur, u); con.commit()
     return jsonify({"ok": True, **sess})
+
+# ══ SOLVING SESSIONS: questions with predicted wrong answers ═════════════════
+def _norm_answer(s):
+    return re.sub(r"\s+", "", str(s or "")).lower().replace(",", "")
+
+
+def _same_answer(a, b):
+    a, b = _norm_answer(a), _norm_answer(b)
+    if a == b:
+        return True
+    try:
+        return abs(float(a) - float(b)) < 1e-9      # 66 == 66.0
+    except ValueError:
+        return False
+
+
+def _solving(cur, sid, u):
+    s = _session(cur, sid, u)
+    return s if s and s["kind"] == "solving" else None
+
+
+@tuition_bp.route("/api/tuition/sessions/<int:sid>/questions", methods=["POST"])
+@need_user("teacher")
+def question_create(sid):
+    body = (request.form.get("body") or "").strip()[:3000]
+    other = (request.form.get("other_feedback") or "").strip()[:1000]
+    try:
+        raw = json.loads(request.form.get("rules") or "[]")
+    except ValueError:
+        return _err("Bad answers data")
+    rules = []
+    for x in (raw if isinstance(raw, list) else [])[:30]:
+        if not isinstance(x, dict):
+            continue
+        ans = str(x.get("answer") or "").strip()[:200]
+        if ans:
+            rules.append((ans, 1 if x.get("correct") else 0, str(x.get("feedback") or "").strip()[:1000]))
+    img = request.files.get("image")
+    if not body and not (img and img.filename):
+        return _err("Write the question")
+    if not any(r[1] for r in rules):
+        return _err("Add at least one correct answer")
+    with db() as (con, cur):
+        if not _solving(cur, sid, g.tu):
+            return _err("Solving session not found", 404)
+        fname, _, err = _save_upload(img, IMG_EXT, 5)
+        if err:
+            return _err(err)
+        cur.execute("SELECT COALESCE(MAX(position),0)+1 FROM tuition_questions WHERE session_id=%s", (sid,))
+        pos = cur.fetchone()[0]
+        cur.execute("INSERT INTO tuition_questions(session_id,position,body,image_file,other_feedback) "
+                    "VALUES(%s,%s,%s,%s,%s) RETURNING id", (sid, pos, body, fname, other))
+        qid = cur.fetchone()[0]
+        for ans, ok, fb in rules:
+            cur.execute("INSERT INTO tuition_answer_rules(question_id,answer,is_correct,feedback) VALUES(%s,%s,%s,%s)",
+                        (qid, ans, ok, fb))
+        con.commit()
+    return jsonify({"ok": True, "id": qid})
+
+
+@tuition_bp.route("/api/tuition/sessions/<int:sid>/questions", methods=["GET"])
+@need_user("teacher", "student")
+def question_list(sid):
+    u = g.tu
+    with db() as (con, cur):
+        s = _solving(cur, sid, u)
+        if not s:
+            return _err("Solving session not found", 404)
+        if u["role"] == "student":
+            if not T.has_session_access(cur, u["id"], s):
+                return _err("Payment required", 402)
+            if not _started(s):
+                return _err("This session opens at its start time.", 403)
+        cur.execute("SELECT id,position,body,image_file IS NOT NULL,other_feedback FROM tuition_questions "
+                    "WHERE session_id=%s ORDER BY position,id", (sid,))
+        qs = [{"id": r[0], "position": r[1], "body": r[2], "has_image": r[3], "other_feedback": r[4]}
+              for r in cur.fetchall()]
+        ids = [q["id"] for q in qs]
+        if u["role"] == "teacher":
+            cur.execute("SELECT question_id,answer,is_correct,feedback FROM tuition_answer_rules "
+                        "WHERE question_id=ANY(%s) ORDER BY id", (ids,))
+            rules = {}
+            for qid, a, c, f in cur.fetchall():
+                rules.setdefault(qid, []).append({"answer": a, "correct": bool(c), "feedback": f})
+            cur.execute("""SELECT question_id,COUNT(DISTINCT student_id),
+                                  COUNT(DISTINCT student_id) FILTER (WHERE is_correct=1)
+                           FROM tuition_attempts WHERE question_id=ANY(%s) GROUP BY question_id""", (ids,))
+            st = {r[0]: r for r in cur.fetchall()}
+            for q in qs:
+                q["rules"] = rules.get(q["id"], [])
+                q["tried"] = st[q["id"]][1] if q["id"] in st else 0
+                q["solved"] = st[q["id"]][2] if q["id"] in st else 0
+        else:
+            cur.execute("""SELECT question_id,COUNT(*),COUNT(*) FILTER (WHERE is_correct=1)
+                           FROM tuition_attempts WHERE student_id=%s AND question_id=ANY(%s) GROUP BY question_id""",
+                        (u["id"], ids))
+            cnt = {r[0]: r for r in cur.fetchall()}
+            cur.execute("""SELECT DISTINCT ON (question_id) question_id,is_correct,feedback FROM tuition_attempts
+                           WHERE student_id=%s AND question_id=ANY(%s) ORDER BY question_id,id DESC""", (u["id"], ids))
+            last = {r[0]: r for r in cur.fetchall()}
+            for q in qs:
+                q.pop("other_feedback")              # students never get the answer key
+                c = cnt.get(q["id"])
+                q["attempts"] = c[1] if c else 0
+                q["solved"] = bool(c and c[2])
+                l = last.get(q["id"])
+                q["last_feedback"] = l[2] if l else ""
+                q["last_correct"] = bool(l and l[1])
+    return jsonify({"ok": True, "questions": qs})
+
+
+@tuition_bp.route("/api/tuition/questions/<int:qid>/attempt", methods=["POST"])
+@need_user("student")
+def question_attempt(qid):
+    ans = str((request.get_json(silent=True) or {}).get("answer") or "").strip()[:200]
+    if not ans:
+        return _err("Type your answer")
+    with db() as (con, cur):
+        cur.execute("SELECT session_id,other_feedback FROM tuition_questions WHERE id=%s", (qid,))
+        q = cur.fetchone()
+        s = _solving(cur, q[0], g.tu) if q else None
+        if not s:
+            return _err("Question not found", 404)
+        if s["status"] == "ended":
+            return _err("This session has ended", 409)
+        if not _started(s):
+            return _err("This session has not started yet", 409)
+        if not T.has_session_access(cur, g.tu["id"], s):
+            return _err("Payment required", 402)
+        cur.execute("SELECT answer,is_correct,feedback FROM tuition_answer_rules WHERE question_id=%s ORDER BY id", (qid,))
+        hits = [r for r in cur.fetchall() if _same_answer(r[0], ans)]
+        hit = next((h for h in hits if h[1]), hits[0] if hits else None)
+        ok, fb = (bool(hit[1]), hit[2]) if hit else (False, q[1])
+        if not fb:
+            fb = "Correct! Well done." if ok else "Not correct. Try again."
+        cur.execute("INSERT INTO tuition_attempts(question_id,student_id,answer,is_correct,feedback) VALUES(%s,%s,%s,%s,%s)",
+                    (qid, g.tu["id"], ans, 1 if ok else 0, fb))
+        con.commit()
+    return jsonify({"ok": True, "correct": ok, "feedback": fb})
+
+
+@tuition_bp.route("/api/tuition/questions/<int:qid>", methods=["DELETE"])
+@need_user("teacher")
+def question_delete(qid):
+    with db() as (con, cur):
+        cur.execute("""SELECT q.image_file FROM tuition_questions q JOIN tuition_sessions s ON s.id=q.session_id
+                       JOIN tuition_courses c ON c.id=s.course_id WHERE q.id=%s AND c.teacher_id=%s""",
+                    (qid, g.tu["id"]))
+        r = cur.fetchone()
+        if not r:
+            return _err("Question not found", 404)
+        cur.execute("DELETE FROM tuition_questions WHERE id=%s", (qid,))
+        con.commit()
+    if r[0]:
+        try: os.remove(os.path.join(TUITION_FILE_DIR, os.path.basename(r[0])))
+        except OSError: pass
+    return jsonify({"ok": True})
+
+
+@tuition_bp.route("/api/tuition/questions/<int:qid>/image", methods=["GET"])
+@need_user("teacher", "student")
+def question_image(qid):
+    with db() as (con, cur):
+        cur.execute("SELECT session_id,image_file FROM tuition_questions WHERE id=%s", (qid,))
+        r = cur.fetchone()
+        s = _session(cur, r[0], g.tu) if r and r[1] else None
+        if s and g.tu["role"] == "student" and not T.has_session_access(cur, g.tu["id"], s):
+            s = None
+    return _send_stored(r[1]) if s else _err("Not found", 404)
+
+
+@tuition_bp.route("/api/tuition/sessions/<int:sid>/attempts", methods=["GET"])
+@need_user("teacher")
+def attempts_list(sid):
+    stid = _int(request.args.get("student_id"))
+    with db() as (con, cur):
+        if not _solving(cur, sid, g.tu):
+            return _err("Solving session not found", 404)
+        cur.execute("""SELECT q.position,a.answer,a.is_correct FROM tuition_attempts a
+                       JOIN tuition_questions q ON q.id=a.question_id
+                       WHERE q.session_id=%s AND a.student_id=%s ORDER BY a.id DESC LIMIT 40""", (sid, stid))
+        rows = [{"position": r[0], "answer": r[1], "correct": bool(r[2])} for r in cur.fetchall()]
+    return jsonify({"ok": True, "attempts": rows})
