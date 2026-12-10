@@ -1123,7 +1123,7 @@ def sub_paper(subid):
         return _err("Not found", 404)
     ext = (r[1] or "").rsplit(".", 1)[-1].lower()
     return jsonify({"ok": True, "editable": teacher, "body": r[0], "has_file": bool(r[1]),
-                    "is_image": ext in IMG_EXT, "file_name": r[2], "score": r[4], "feedback": r[5],
+                    "is_image": ext in IMG_EXT, "is_pdf": ext == "pdf", "file_name": r[2], "score": r[4], "feedback": r[5],
                     "max_score": r[8], "title": r[9], "annotations": r[7] or {}})
 
 @tuition_bp.route("/api/tuition/courses/<int:cid>/progress", methods=["GET"])

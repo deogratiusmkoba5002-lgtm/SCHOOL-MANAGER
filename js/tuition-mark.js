@@ -13,9 +13,11 @@ async function openMarker(subId,onClose){
       tot:Object.assign({x:78,y:2,hidden:false,pct:false,manual:null},A.total||{})};
   MK.items.forEach(i=>i.id=++MK.n);
   const content=r.is_image?`<img src="${U(`/submissions/${subId}/file`)}" draggable="false" style="width:100%;display:block;user-select:none;-webkit-user-drag:none">`
+    :r.is_pdf?`<div id="mk-pdf" class="muted" style="padding:28px">Loading PDF…</div>`
     :`<div style="padding:28px;white-space:pre-wrap;font-size:1.05rem;min-height:300px">${esc(r.body||"")||'<span class="muted">(no typed answer)</span>'}</div>`
      +(r.has_file?`<div style="padding:0 28px 20px"><a href="${U(`/submissions/${subId}/file`)}" target="_blank">📎 ${esc(r.file_name)}</a>
-       <div class="muted">Only images can be marked on. Ask the student to submit photos of the work for ticks and crosses.</div></div>`:"");
+       <div class="muted">Only images and PDFs can be marked on. Ask the student to submit a PDF or photos of the work for ticks and crosses.</div></div>`:"");
+
   const pal=MK.edit?`<span class="mk-pal" data-t="tick" title="Drag onto the paper" style="cursor:grab;background:#fff;border-radius:8px;touch-action:none">${tickSVG}</span>
       <span class="mk-pal" data-t="cross" title="Drag onto the paper" style="cursor:grab;background:#fff;border-radius:8px;touch-action:none">${crossSVG}</span>`:"";
   const btns=MK.edit?`<button class="alt" id="mk-show" style="display:none" onclick="mkHide(false)">Show total</button>
@@ -28,6 +30,7 @@ async function openMarker(subId,onClose){
       <div id="mk-layer" style="position:absolute;inset:0;pointer-events:none"></div></div>`;
   document.body.appendChild(o);
   document.body.style.overflow="hidden";
+  if(r.is_pdf) mkLoadPdf(subId);  
   mkRender();
   if(MK.edit){
     o.querySelectorAll(".mk-pal").forEach(p=>p.addEventListener("pointerdown",e=>mkPalDrag(e,p.dataset.t)));
@@ -39,6 +42,35 @@ async function openMarker(subId,onClose){
       it.m=v===""?null:Math.min(Math.max(parseFloat(v)||0,0),99.99);mkRefresh();});
     L.addEventListener("click",e=>{const b=e.target.closest(".mk-del");if(!b)return;
       MK.items=MK.items.filter(i=>i.id!==+b.parentElement.dataset.id);mkRender();});
+  }
+}
+function mkPdfLib(){
+  if(window.pdfjsLib) return Promise.resolve();
+  return new Promise((ok,bad)=>{
+    const s=document.createElement("script");
+    s.src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    s.onload=()=>{pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";ok();};
+    s.onerror=()=>bad(new Error("pdf.js failed to load"));
+    document.head.appendChild(s);
+  });
+}
+async function mkLoadPdf(subId){
+  const box=$("mk-pdf");
+  try{
+    await mkPdfLib();
+    const pdf=await pdfjsLib.getDocument(U(`/submissions/${subId}/file`)).promise;
+    const W=$("mk-paper").clientWidth, dpr=Math.min(window.devicePixelRatio||1,2);
+    box.innerHTML="";box.style.padding="0";
+    for(let n=1;n<=pdf.numPages;n++){
+      const page=await pdf.getPage(n);
+      const sc=W/page.getViewport({scale:1}).width*dpr, vp=page.getViewport({scale:sc});
+      const c=document.createElement("canvas");c.width=vp.width;c.height=vp.height;
+      c.style.cssText="display:block;width:100%;box-shadow:0 -1px 0 #bbb";
+      box.appendChild(c);
+      await page.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;
+    }
+  }catch(e){
+    const b=$("mk-pdf"); if(b) b.textContent="Could not display this PDF. Ask the student to re-export it and submit again.";
   }
 }
 function mkClose(){const cb=MK&&MK.onClose;const o=$("mk");if(o)o.remove();document.body.style.overflow="";MK=null;if(cb)cb();}
