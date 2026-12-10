@@ -25,7 +25,7 @@ async function openMarker(subId,onClose){
   const o=document.createElement("div");o.id="mk";
   o.style.cssText="position:fixed;inset:0;z-index:100;background:var(--sand2);overflow:auto";
   o.innerHTML=`<div style="position:sticky;top:0;z-index:5;background:var(--g);color:#fff;padding:8px 12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-      <b>${esc(r.title)}</b>${pal}<span class="sp"></span>${btns}<button class="alt" onclick="mkClose()">Close</button></div>
+  <b>${esc(r.title)}</b>${pal}<span class="sp"></span>${btns}<button class="alt" onclick="mkDownload()">⬇ Download</button><button class="alt" onclick="mkClose()">Close</button></div>
     <div id="mk-paper" style="position:relative;max-width:820px;margin:16px auto;background:#fff;box-shadow:0 4px 20px rgba(0,0,0,.2)">${content}
       <div id="mk-layer" style="position:absolute;inset:0;pointer-events:none"></div></div>`;
   document.body.appendChild(o);
@@ -76,6 +76,34 @@ async function mkLoadPdf(subId){
 function mkClose(){const cb=MK&&MK.onClose;const o=$("mk");if(o)o.remove();document.body.style.overflow="";MK=null;if(cb)cb();}
 const mkSum=()=>Math.round(MK.items.reduce((s,i)=>s+(i.m||0),0)*100)/100;
 const mkVal=()=>MK.tot.manual!=null?MK.tot.manual:mkSum();
+
+/* ── download marked paper (browser "Save as PDF") ── */
+(function(){
+  if(document.getElementById("mk-print-css"))return;
+  const st=document.createElement("style");st.id="mk-print-css";
+  st.textContent=`@media print{
+    body{overflow:visible!important;background:#fff!important}
+    body>*:not(#mk){display:none!important}
+    #mk{position:static!important;overflow:visible!important;background:#fff!important}
+    #mk>div:first-child{display:none!important}
+    #mk-paper{box-shadow:none!important;margin:0 auto!important;max-width:100%!important}
+    #mk-paper img,#mk-paper canvas{max-width:100%!important}
+    #mk-layer *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .mk-del,.mk-grip{display:none!important}
+  }`;
+  document.head.appendChild(st);
+})();
+function mkDownload(){
+  if(!MK)return;
+  if(MK.r.is_pdf&&document.querySelector("#mk-pdf")&&!document.querySelector("#mk-pdf canvas"))
+    return toast("The paper is still loading. Try again in a moment.");
+  const old=document.title;
+  document.title=(MK.r.title||"Marked work").replace(/[^\w -]/g,"_");
+  const restore=()=>{document.title=old;window.removeEventListener("afterprint",restore);};
+  window.addEventListener("afterprint",restore);
+  toast("In the print window, choose 'Save as PDF'");
+  setTimeout(()=>window.print(),400);
+}
 
 function mkRender(){
   const L=$("mk-layer");L.innerHTML="";
