@@ -1125,6 +1125,8 @@ def init_db():
         )""",
         "CREATE INDEX IF NOT EXISTS idx_tuition_attempts_q ON tuition_attempts(question_id, student_id)",
         "ALTER TABLE tuition_messages ADD COLUMN IF NOT EXISTS question_id INTEGER REFERENCES tuition_questions(id) ON DELETE SET NULL",
+        "ALTER TABLE tuition_courses ADD COLUMN IF NOT EXISTS prog_subject TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE tuition_notes ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT ''",
     ):
         cur.execute(_m)
     # Mini: every sheet already published when the subscription lock ships stays free forever. Runs once.

@@ -84,7 +84,7 @@ async function newProgram(){
   if(!r.ok)return toast(r.error);toast("Course created");openProgram(r.id);}
 async function newTopic(pid){
   const name=pid?$("pt-name").value:$("nt-name").value;
-  const r=await api("/courses","POST",{name,charge_mode:pid?"course":$("nt-mode").value,program_id:pid||null});
+  const r=await api("/courses","POST",{name,charge_mode:pid?"course":$("nt-mode").value,program_id:pid||null,subject:pid&&$("pt-sub")?$("pt-sub").value:""});
   if(!r.ok)return toast(r.error);toast("Topic created");
   if(pid)return openProgram(pid,"top");
   await loadMine();openCourse(r.id);}
@@ -135,13 +135,17 @@ async function saveProg(){
   if(!r.ok)return toast(r.error);toast("Saved");openProgram(CURP.program.id,"ov");}
 
 function pTop(){
-  const T=me.role==="teacher",id=CURP.program.id;
-  const rows=CURP.topics.map(c=>`<div class="panel row-card"><div><b>${esc(c.subject)}</b><div class="muted">${c.sessions} sessions${T?` · ${c.students} students`:""}</div></div><button class="pri" onclick="openTopic(${c.id})">Open</button></div>`).join("");
-  $("tab").innerHTML=(T?`<div class="panel"><h3>Add a topic</h3><div class="row"><input id="pt-name" placeholder="e.g. Mechanics"><button class="pri" onclick="newTopic(${id})">Add topic</button></div>
-    <p class="muted">Registered students are enrolled automatically and never pay per topic.</p></div>`:"")+(rows||empty("No topics yet."));}
-function openTopic(cid){
+  const T=me.role==="teacher",id=CURP.program.id,subs=CURP.program.subjects||[];
+  const by={};CURP.topics.forEach(c=>(by[c.prog_subject||""]=by[c.prog_subject||""]||[]).push(c));
+  const keys=Object.keys(by).sort((a,b)=>a===""?-1:b===""?1:a.localeCompare(b));
+  const row=c=>`<div class="panel row-card"><div><b>${esc(c.subject)}</b><div class="muted">${c.sessions} sessions${T?` · ${c.students} students`:""}</div></div><button class="pri" onclick="openTopic(${c.id})">Open</button></div>`;
+  const list=keys.map(k=>`<h3 style="margin:14px 0 8px">${esc(k||"General")}</h3>${by[k].map(row).join("")}`).join("");
+  const sel=subs.length?`<select id="pt-sub" style="flex:0 0 auto">${subs.map(s=>`<option>${esc(s)}</option>`).join("")}</select>`:"";
+  $("tab").innerHTML=(T?`<div class="panel"><h3>Add a topic</h3><div class="row">${sel}<input id="pt-name" placeholder="e.g. Mechanics"><button class="pri" onclick="newTopic(${id})">Add topic</button></div>
+    <p class="muted">Pick the subject first. Only students who chose that subject will see the topic.</p></div>`:"")+(list||empty("No topics yet."));}
+  function openTopic(cid){
   const pid=CURP.program.id,t=CURP.topics.find(x=>x.id===cid);
-  COURSES[cid]=CUR={id:cid,subject:t.subject,title:"",price:0,access_days:30,charge_mode:"course",program_id:pid};
+  COURSES[cid]=CUR={id:cid,subject:t.subject,title:t.prog_subject||"",price:0,access_days:30,charge_mode:"course",program_id:pid};
   BACKF=()=>openProgram(pid,"top");openCourse(cid,true);}
 
 function pAp(){
@@ -249,21 +253,32 @@ function openCourse(id,keep){
     ${CUR.charge_mode==="course"?`<div class="grid2">${fld("Price (TZS, 0 = free)",`<input id="cp-price" type="number" value="${CUR.price}">`)}${fld("Access days",`<input id="cp-days" type="number" value="${CUR.access_days}">`)}</div><button onclick="savePricing()">Save price</button>`
     :'<p class="muted">Charging per session: set each session\'s price when you schedule it.</p>'}</div>`:"";
   $("v-course").innerHTML=`<div class="row"><button onclick="goBack()">← Back</button><h2>${esc(CUR.subject)}</h2></div>${top}<div class="tabs" id="tabs"></div><div id="tab"></div>`;
-  const names=[["sessions","Sessions"],...(T?[["students","Students"]]:[]),["notes","Notes"],["assign","Assignments"],["exam","Exams"],["progress","Progress"]];
+  const names=[["sessions","Sessions"],...(T?[["students","Students"]]:[]),...(inProg?[]:[["notes","Notes"]]),["assign","Assignments"],["exam","Exams"],["progress","Progress"]];
   $("tabs").innerHTML=names.map(([k,l])=>`<button id="tb-${k}" onclick="tab('${k}')">${l}</button>`).join("");tab("sessions");}
 function tab(k){clearTimers();document.querySelectorAll("#tabs button").forEach(b=>b.classList.toggle("on",b.id==="tb-"+k));
   ({sessions:tabSessions,students:tabStudents,notes:()=>{NSC={course_id:CUR.id};tabNotes()},assign:()=>tabAssign("assignment"),exam:()=>tabAssign("exam"),progress:tabProgress})[k]();}
 
+
 async function tabNotes(){
-  const T=me.role==="teacher",q=Object.entries(NSC)[0].join("=");
+  const T=me.role==="teacher",isP=!!NSC.program_id,q=Object.entries(NSC)[0].join("=");
   const r=await api("/notes?"+q);if(!r.ok)return($("tab").innerHTML=empty(esc(r.error||"Not available")));
+  const subs=isP?(CURP.program.subjects||[]):[];
+  const sel=subs.length?`<select id="nn-s" style="flex:0 0 auto"><option value="">General (all students)</option>${subs.map(s=>`<option>${esc(s)}</option>`).join("")}</select>`:"";
   const form=T?`<div class="panel"><h3>Add notes</h3>${fld("Title",'<input id="nn-t">')}<div style="height:10px"></div>${fld("Text (optional)",'<textarea id="nn-b" rows="3"></textarea>')}
-    <div class="row" style="margin-top:10px"><input id="nn-f" type="file"><button class="pri" onclick="addNote()">Publish</button></div></div>`:"";
-  const rows=(r.notes||[]).map(n=>`<div class="panel row-card"><div><b>${esc(n.title)}</b><div class="muted">${fdt(n.at)}</div>${n.body?`<p style="margin-top:6px;white-space:pre-wrap">${esc(n.body)}</p>`:""}</div>
-    <div class="row" style="margin:0">${n.file_name?`<a class="btn" href="${U(`/notes/${n.id}/file`)}" target="_blank">📎 ${esc(n.file_name)}</a>`:""}${T?`<button class="red" onclick="delNote(${n.id})">Delete</button>`:""}</div></div>`).join("");
-  $("tab").innerHTML=form+(rows||empty("No notes yet."));}
+    <div class="row" style="margin-top:10px">${sel}<input id="nn-f" type="file"><button class="pri" onclick="addNote()">Publish</button></div>
+    ${isP?'<p class="muted">Notes added inside a topic also appear here, under that topic\'s subject.</p>':""}</div>`:"";
+  const row=n=>`<div class="panel row-card"><div><b>${esc(n.title)}</b><div class="muted">${n.topic?esc(n.topic)+" · ":""}${fdt(n.at)}</div>${n.body?`<p style="margin-top:6px;white-space:pre-wrap">${esc(n.body)}</p>`:""}</div>
+    <div class="row" style="margin:0">${n.file_name?`<a class="btn" href="${U(`/notes/${n.id}/file`)}" target="_blank">📎 ${esc(n.file_name)}</a>`:""}${T?`<button class="red" onclick="delNote(${n.id})">Delete</button>`:""}</div></div>`;
+  let list;
+  if(isP){
+    const by={};(r.notes||[]).forEach(n=>(by[n.subject]=by[n.subject]||[]).push(n));
+    const keys=Object.keys(by).sort((a,b)=>a===""?-1:b===""?1:a.localeCompare(b));
+    list=keys.map(k=>`<h3 style="margin:14px 0 8px">${esc(k||"General")}</h3>${by[k].map(row).join("")}`).join("");
+  }else list=(r.notes||[]).map(row).join("");
+  $("tab").innerHTML=form+(list||empty("No notes yet."));}
 async function addNote(){
   const fd=new FormData(),[k,v]=Object.entries(NSC)[0];fd.append(k,v);fd.append("title",$("nn-t").value);fd.append("body",$("nn-b").value);
+  if($("nn-s"))fd.append("subject",$("nn-s").value);
   const f=$("nn-f").files[0];if(f)fd.append("file",f);
   const r=await api("/notes","POST",fd,true);if(!r.ok)return toast(r.error);toast("Notes published");tabNotes();}
 async function delNote(id){if(!confirm("Delete these notes?"))return;await api("/notes/"+id,"DELETE");tabNotes();}

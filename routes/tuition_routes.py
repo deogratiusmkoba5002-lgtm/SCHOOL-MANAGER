@@ -309,6 +309,11 @@ def set_profile():
         con.commit()
     return jsonify({"ok": True, "username": u, "full_name": name})
 
+
+def _my_subjects(cur, pid, uid):
+    cur.execute("SELECT subjects FROM tuition_applications WHERE program_id=%s AND student_id=%s", (pid, uid))
+    r = cur.fetchone()
+    return {x.strip().lower() for x in ((r[0] if r else "") or "").split(",") if x.strip()}
 # ── courses & students ──────────────────────────────────────
 _CC = "c.id,c.teacher_id,c.subject,c.title,c.price_tzs,c.access_days,c.max_students,c.charge_mode,c.join_token"
 _CK = ("id", "teacher_id", "subject", "title", "price", "access_days", "max_students", "charge_mode", "join_token")
@@ -361,17 +366,25 @@ def course_create():
     if not name:
         return _err("Enter the topic name")
     token = secrets.token_urlsafe(8)
+    tag = ""
     with db() as (con, cur):
         if pid:
-            cur.execute("SELECT 1 FROM tuition_programs WHERE id=%s AND teacher_id=%s", (pid, g.tu["id"]))
-            if not cur.fetchone():
+            cur.execute("SELECT subjects FROM tuition_programs WHERE id=%s AND teacher_id=%s", (pid, g.tu["id"]))
+            pr = cur.fetchone()
+            if not pr:
                 return _err("Course not found", 404)
+            allowed = pr[0] or []
+            if allowed:
+                want = " ".join(str(d.get("subject") or "").split()).lower()
+                tag = next((a for a in allowed if a.lower() == want), "")
+                if not tag:
+                    return _err("Choose which subject this topic belongs to")
             mode = "course"
         elif mode not in ("session", "course"):
             return _err("Choose how you charge")
-        cur.execute("INSERT INTO tuition_courses(teacher_id,subject,title,price_tzs,access_days,max_students,charge_mode,join_token,program_id) "
-                    "VALUES(%s,%s,'',0,30,%s,%s,%s,%s) RETURNING id",
-                    (g.tu["id"], name, TUITION_MAX_STUDENTS, mode, token, pid))
+        cur.execute("INSERT INTO tuition_courses(teacher_id,subject,title,price_tzs,access_days,max_students,charge_mode,join_token,program_id,prog_subject) "
+                    "VALUES(%s,%s,'',0,30,%s,%s,%s,%s,%s) RETURNING id",
+                    (g.tu["id"], name, TUITION_MAX_STUDENTS, mode, token, pid, tag))
         cid = cur.fetchone()[0]
         if pid:
             cur.execute("INSERT INTO tuition_enrollments(course_id,student_id) SELECT %s,student_id FROM tuition_applications "
@@ -1364,10 +1377,14 @@ def program_get(pid):
             out["history"] = [{"id": r[0], "amount": r[1], "kind": r[2], "status": r[3], "at": _iso(r[4])} for r in cur.fetchall()]
         if member:
             cur.execute("""SELECT c.id,c.subject,(SELECT COUNT(*) FROM tuition_enrollments e WHERE e.course_id=c.id),
-                                  (SELECT COUNT(*) FROM tuition_sessions s WHERE s.course_id=c.id)
+                                  (SELECT COUNT(*) FROM tuition_sessions s WHERE s.course_id=c.id),c.prog_subject
                            FROM tuition_courses c WHERE c.program_id=%s ORDER BY c.id""", (pid,))
-            out["topics"] = [{"id": r[0], "subject": r[1], "students": r[2], "sessions": r[3], "program_id": pid}
-                             for r in cur.fetchall()]
+            topics = [{"id": r[0], "subject": r[1], "students": r[2], "sessions": r[3],
+                       "prog_subject": r[4], "program_id": pid} for r in cur.fetchall()]
+            if u["role"] == "student":
+                mine_s = _my_subjects(cur, pid, u["id"])
+                topics = [t for t in topics if not t["prog_subject"] or t["prog_subject"].lower() in mine_s]
+            out["topics"] = topics
         if u["role"] == "teacher":
             cur.execute("""SELECT a.id,a.student_id,a.full_name,a.phone,a.subjects,a.note,a.status,
                   COALESCE((SELECT SUM(x.amount) FROM tuition_program_payments x WHERE x.program_id=a.program_id
@@ -1490,9 +1507,19 @@ def notes_list():
     cid, pid = _int(request.args.get("course_id")), _int(request.args.get("program_id"))
     with db() as (con, cur):
         if not _notes_ok(cur, g.tu, cid, pid): return _err("Not allowed", 403)
-        cur.execute("SELECT id,title,body,file_name,created_at FROM tuition_notes WHERE "
-                    + ("course_id=%s" if cid else "program_id=%s") + " ORDER BY id DESC", (cid or pid,))
-        rows = [{"id": r[0], "title": r[1], "body": r[2], "file_name": r[3], "at": _iso(r[4])} for r in cur.fetchall()]
+        if cid:
+            cur.execute("SELECT id,title,body,file_name,created_at,'','' FROM tuition_notes WHERE course_id=%s ORDER BY id DESC", (cid,))
+        else:   # course level = its own notes + every topic's notes
+            cur.execute("""SELECT n.id,n.title,n.body,n.file_name,n.created_at,
+                                  CASE WHEN n.course_id IS NULL THEN n.subject ELSE c.prog_subject END,
+                                  COALESCE(c.subject,'')
+                           FROM tuition_notes n LEFT JOIN tuition_courses c ON c.id=n.course_id
+                           WHERE n.program_id=%s OR c.program_id=%s ORDER BY n.id DESC""", (pid, pid))
+        rows = [{"id": r[0], "title": r[1], "body": r[2], "file_name": r[3], "at": _iso(r[4]),
+                 "subject": r[5] or "", "topic": r[6]} for r in cur.fetchall()]
+        if pid and g.tu["role"] == "student":
+            mine_s = _my_subjects(cur, pid, g.tu["id"])
+            rows = [n for n in rows if not n["subject"] or n["subject"].lower() in mine_s]
     return jsonify({"ok": True, "notes": rows})
 
 
@@ -1505,11 +1532,17 @@ def notes_create():
     if not title: return _err("Enter a title")
     with db() as (con, cur):
         if not _notes_ok(cur, g.tu, cid, pid): return _err("Not allowed", 403)
+        subj = ""
+        if not cid:
+            cur.execute("SELECT subjects FROM tuition_programs WHERE id=%s", (pid,))
+            allowed = cur.fetchone()[0] or []
+            want = " ".join(str(request.form.get("subject") or "").split()).lower()
+            subj = next((a for a in allowed if a.lower() == want), "")
         stored, orig, err = _save_upload(request.files.get("file"), DOC_EXT, 20)
         if err: return _err(err)
         if not body and not stored: return _err("Write some text or attach a file")
-        cur.execute("INSERT INTO tuition_notes(course_id,program_id,title,body,file_path,file_name) VALUES(%s,%s,%s,%s,%s,%s)",
-                    (cid if cid else None, None if cid else pid, title, body, stored, orig))
+        cur.execute("INSERT INTO tuition_notes(course_id,program_id,title,body,file_path,file_name,subject) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                    (cid if cid else None, None if cid else pid, title, body, stored, orig, subj))
         con.commit()
     return jsonify({"ok": True})
 
