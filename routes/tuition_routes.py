@@ -989,7 +989,7 @@ def assign_submit(aid):
                        ON CONFLICT(assignment_id,student_id) DO UPDATE SET body=EXCLUDED.body,
                          file_path=COALESCE(EXCLUDED.file_path,tuition_submissions.file_path),
                          file_name=COALESCE(EXCLUDED.file_name,tuition_submissions.file_name),
-                         submitted_at=NOW()""", (aid, g.tu["id"], body, stored, orig))
+                         submitted_at=NOW(), annotations=NULL""", (aid, g.tu["id"], body, stored, orig))
         con.commit()
     return jsonify({"ok": True, "late": bool(a[5] and _now() > a[5])})
 
@@ -1044,6 +1044,87 @@ def sub_mark(subid):
         con.commit()
     return jsonify({"ok": True})
 
+# ── red-pen marking on a submission ─────────────────────────
+def _clean_ann(a):
+    """Validate marking data. Returns a clean dict, or None if it is malformed."""
+    if not isinstance(a, dict):
+        return None
+    items = []
+    for it in (a.get("items") or [])[:300]:
+        if not isinstance(it, dict) or it.get("t") not in ("tick", "cross"):
+            continue
+        try:
+            x = min(max(float(it.get("x")), 0), 100)
+            y = min(max(float(it.get("y")), 0), 100)
+            m = it.get("m")
+            m = None if m in (None, "") else round(float(m), 2)
+        except (TypeError, ValueError):
+            return None
+        if m is not None and not (0 <= m < 100):
+            return None
+        items.append({"t": it["t"], "x": round(x, 2), "y": round(y, 2), "m": m})
+    t = a.get("total") if isinstance(a.get("total"), dict) else {}
+    try:
+        man = t.get("manual")
+        man = None if man in (None, "") else round(float(man), 2)
+        tx = min(max(float(t.get("x", 78)), 0), 100)
+        ty = min(max(float(t.get("y", 2)), 0), 100)
+    except (TypeError, ValueError):
+        return None
+    if man is not None and not (0 <= man <= 100000):
+        return None
+    return {"items": items, "total": {"x": round(tx, 2), "y": round(ty, 2), "hidden": bool(t.get("hidden")),
+                                      "pct": bool(t.get("pct")), "manual": man}}
+
+
+@tuition_bp.route("/api/tuition/submissions/<int:subid>/annotate", methods=["POST"])
+@need_user("teacher")
+def sub_annotate(subid):
+    d = request.get_json(silent=True) or {}
+    ann = _clean_ann(d.get("annotations"))
+    if ann is None:
+        return _err("Bad marking data")
+    finish = bool(d.get("finish"))
+    score = ann["total"]["manual"]
+    if score is None:
+        score = round(sum(i["m"] or 0 for i in ann["items"]), 2)
+    with db() as (con, cur):
+        cur.execute("""SELECT a.max_score FROM tuition_submissions s JOIN tuition_assignments a ON a.id=s.assignment_id
+                       JOIN tuition_courses c ON c.id=a.course_id WHERE s.id=%s AND c.teacher_id=%s""",
+                    (subid, g.tu["id"]))
+        r = cur.fetchone()
+        if not r:
+            return _err("Submission not found", 404)
+        if finish:
+            if score > r[0]:
+                return _err(f"Total {score:g} is more than the maximum score {r[0]}")
+            cur.execute("UPDATE tuition_submissions SET annotations=%s,score=%s,marked_at=NOW() WHERE id=%s",
+                        (Json(ann), score, subid))
+        else:
+            cur.execute("UPDATE tuition_submissions SET annotations=%s WHERE id=%s", (Json(ann), subid))
+        con.commit()
+    return jsonify({"ok": True, "score": score, "returned": finish})
+
+
+@tuition_bp.route("/api/tuition/submissions/<int:subid>/paper", methods=["GET"])
+@need_user("teacher", "student")
+def sub_paper(subid):
+    u = g.tu
+    with db() as (con, cur):
+        cur.execute("""SELECT s.body,s.file_path,s.file_name,s.student_id,s.score,s.feedback,s.marked_at,s.annotations,
+                              a.max_score,a.title,c.teacher_id
+                       FROM tuition_submissions s JOIN tuition_assignments a ON a.id=s.assignment_id
+                       JOIN tuition_courses c ON c.id=a.course_id WHERE s.id=%s""", (subid,))
+        r = cur.fetchone()
+    if not r:
+        return _err("Not found", 404)
+    teacher = u["id"] == r[10]
+    if not teacher and not (u["id"] == r[3] and r[6]):        # students only see work that has been returned
+        return _err("Not found", 404)
+    ext = (r[1] or "").rsplit(".", 1)[-1].lower()
+    return jsonify({"ok": True, "editable": teacher, "body": r[0], "has_file": bool(r[1]),
+                    "is_image": ext in IMG_EXT, "file_name": r[2], "score": r[4], "feedback": r[5],
+                    "max_score": r[8], "title": r[9], "annotations": r[7] or {}})
 
 @tuition_bp.route("/api/tuition/courses/<int:cid>/progress", methods=["GET"])
 @need_user("teacher", "student")

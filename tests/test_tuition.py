@@ -103,7 +103,7 @@ def test_payments_unlock_time_slices(client, snippe):
     from datetime import datetime
     t, s = signup(client, "teach1", "teacher"), signup(client, "stud1")
     pid, token = make_program(client, t)                  # fee 10000, advance 2000, 3 slices, 90 days, 7-day trial
-    topic = client.post("/api/tuition/courses", json={"name": "Mechanics", "program_id": pid}, headers=t).get_json()["id"]
+    topic = client.post("/api/tuition/courses", json={"name": "Mechanics", "program_id": pid, "subject":"Physics"}, headers=t).get_json()["id"]
     assert apply(client, s, token, ["Physics"]).status_code == 200
     pay = lambda amount: client.post(f"/api/tuition/programs/{pid}/pay", json={"amount": amount, "phone": "0712345678"}, headers=s)
     check = lambda p: client.post(f"/api/tuition/program_pay/check/{p['payment_id']}", json={}, headers=s).get_json()["status"]
@@ -132,7 +132,7 @@ def test_payments_unlock_time_slices(client, snippe):
 def test_program_topics_cannot_be_joined_through_the_catalog(client):
     t, s = signup(client, "teach1", "teacher"), signup(client, "stud1")
     pid, _ = make_program(client, t)
-    topic = client.post("/api/tuition/courses", json={"name": "Mechanics", "program_id": pid}, headers=t).get_json()["id"]
+    topic = client.post("/api/tuition/courses", json={"name": "Mechanics", "program_id": pid, "subject":"Physics"}, headers=t).get_json()["id"]
     assert client.post(f"/api/tuition/catalog/course/{topic}/join", json={}, headers=s).status_code == 404
     assert client.get(f"/api/tuition/catalog/course/{topic}", headers=s).status_code == 404
     assert query("SELECT COUNT(*) FROM tuition_enrollments")[0][0] == 0
